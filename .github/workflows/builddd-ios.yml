@@ -1,0 +1,108 @@
+
+name: Experimental iOS ARM64 build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          brew install ninja
+          python3 -m pip install --break-system-packages conan==2.21.0
+
+      - name: Clone upstream sources
+        run: |
+          git clone --recurse-submodules \
+            https://github.com/pschichtel/libdatachannel-java.git \
+            upstream
+
+      - name: Verify source structure
+        run: |
+          test -f upstream/jni/CMakeLists.txt
+          test -f upstream/jni/build.sh
+          test -f upstream/jni/cmake-conan/conan_provider.cmake
+          test -d upstream/jni/libdatachannel
+          test -d upstream/jni/generated
+          test -d upstream/jni/jdk
+
+      - name: Configure Xcode SDK
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          clang --version
+
+      - name: Create Conan profiles
+        run: |
+          mkdir -p "$HOME/.conan2/profiles"
+
+          conan profile detect --force
+
+          cat > "$HOME/.conan2/profiles/ios-arm64" <<'EOF'
+          [settings]
+          os=iOS
+          arch=armv8
+          compiler=apple-clang
+          compiler.version=16
+          compiler.libcxx=libc++
+          build_type=Release
+          EOF
+
+      - name: Configure iOS ARM64
+        working-directory: upstream
+        run: |
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+
+          cmake -S jni -B build-ios -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT="$SDK_PATH" \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_PROJECT_TOP_LEVEL_INCLUDES="$GITHUB_WORKSPACE/upstream/jni/cmake-conan/conan_provider.cmake" \
+            -DCONAN_HOST_PROFILE=ios-arm64 \
+            -DCONAN_BUILD_PROFILE=default \
+            -DPROJECT_VERSION=0.24.1 \
+            -DENABLE_HARDENING=OFF
+
+      - name: Compile
+        working-directory: upstream
+        run: |
+          cmake --build build-ios --parallel 3
+
+      - name: Verify iOS binary
+        working-directory: upstream
+        run: |
+          LIBRARY="$(find build-ios -type f -name 'libdatachannel-java*.dylib' -print -quit)"
+
+          if [ -z "$LIBRARY" ]; then
+            echo "JNI library not found"
+            find build-ios -type f
+            exit 1
+          fi
+
+          echo "Found: $LIBRARY"
+
+          file "$LIBRARY"
+          xcrun vtool -show-build "$LIBRARY"
+
+          xcrun vtool -show-build "$LIBRARY" | grep -q "IOS"
+
+          mkdir -p ../output
+          cp "$LIBRARY" ../output/libdatachannel-java-ios-arm64.dylib
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: libdatachannel-ios-arm64
+          path: output/libdatachannel-java-ios-arm64.dylib
