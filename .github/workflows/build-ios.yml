@@ -1,0 +1,81 @@
+
+name: Experimental iOS ARM64 build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install build tools
+        run: |
+          brew install ninja
+          python -m pip install conan==2.21.0
+          conan profile detect --force
+
+      - name: Clone upstream sources
+        run: |
+          git clone --recurse-submodules \
+            https://github.com/pschichtel/libdatachannel-java.git \
+            upstream
+
+      - name: Generate JNI headers
+        working-directory: upstream
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon compileJava
+
+      - name: Configure iOS ARM64 build
+        working-directory: upstream
+        run: |
+          SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+
+          cmake -S jni -B build-ios -G Ninja \
+            -DCMAKE_SYSTEM_NAME=iOS \
+            -DCMAKE_OSX_SYSROOT="$SDK_PATH" \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_PROJECT_TOP_LEVEL_INCLUDES="$GITHUB_WORKSPACE/upstream/jni/cmake-conan/conan_provider.cmake" \
+            -DCONAN_HOST_PROFILE=auto-cmake \
+            -DCONAN_BUILD_PROFILE=default \
+            -DPROJECT_VERSION=0.24.1
+
+      - name: Compile native library
+        working-directory: upstream
+        run: |
+          cmake --build build-ios --parallel 3
+
+      - name: Verify binary
+        working-directory: upstream
+        run: |
+          test -f build-ios/libdatachannel-java.dylib
+          file build-ios/libdatachannel-java.dylib
+          xcrun vtool -show-build build-ios/libdatachannel-java.dylib
+
+      - name: Upload iOS library
+        uses: actions/upload-artifact@v4
+        with:
+          name: libdatachannel-ios-arm64
+          path: upstream/build-ios/libdatachannel-java.dylib
